@@ -1,0 +1,12 @@
+google-genai
+numpy
+sounddevice
+openwakeword
+piper-tts
+kokoro-onnx
+spotipy
+python-dotenv
+pytest
+pytest-asyncio
+pillow
+vosk

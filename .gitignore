@@ -1,0 +1,9 @@
+.env
+.venv/
+logs/
+__pycache__/
+.superpowers/
+.pytest_cache/
+models/
+scripts/spike_a.py
+.spotify_cache

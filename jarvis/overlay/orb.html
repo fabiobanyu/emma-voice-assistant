@@ -1,0 +1,153 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; user-select: none; }
+  canvas { display: block; width: 100%; height: 100%; }
+  #caption {
+    position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%);
+    max-width: 180px; padding: 4px 10px; border-radius: 999px;
+    font: 500 11px/1.35 "Segoe UI", system-ui, sans-serif; color: #eef4ff;
+    background: rgba(12, 16, 30, .72); backdrop-filter: blur(6px);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    opacity: 0; transition: opacity .35s ease;
+  }
+  #caption.show { opacity: 1; }
+</style>
+</head>
+<body class="pywebview-drag-region">
+<canvas id="c"></canvas>
+<div id="caption"></div>
+<script>
+// Palet per status: [warna dalam, warna luar] dalam HSL
+const PALETTE = {
+  idle:      { a: [190, 85, 62], b: [220, 80, 45], size: 0.20, glow: 0.35, alpha: 0.75 },
+  listening: { a: [185, 95, 66], b: [205, 90, 50], size: 0.30, glow: 0.85, alpha: 1.0 },
+  thinking:  { a: [265, 85, 70], b: [290, 75, 52], size: 0.27, glow: 0.70, alpha: 1.0 },
+  speaking:  { a: [330, 90, 72], b: [25, 95, 62],  size: 0.31, glow: 0.95, alpha: 1.0 },
+  error:     { a: [0, 90, 65],   b: [350, 80, 45], size: 0.26, glow: 0.80, alpha: 1.0 },
+};
+
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const captionEl = document.getElementById('caption');
+let W = 0, H = 0, DPR = 1;
+
+function resize() {
+  DPR = window.devicePixelRatio || 1;
+  W = canvas.clientWidth; H = canvas.clientHeight;
+  canvas.width = W * DPR; canvas.height = H * DPR;
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+}
+window.addEventListener('resize', resize);
+resize();
+
+// Nilai target dari Python, dan nilai tampilan yang dihaluskan
+let target = { state: 'idle', level: 0, caption: '' };
+const cur = { a: [...PALETTE.idle.a], b: [...PALETTE.idle.b], size: PALETTE.idle.size,
+              glow: PALETTE.idle.glow, alpha: PALETTE.idle.alpha, level: 0, speak: 0 };
+
+const lerp = (x, y, t) => x + (y - x) * t;
+function lerpHue(x, y, t) { let d = ((y - x + 540) % 360) - 180; return (x + d * t + 360) % 360; }
+const hsl = (c, a = 1) => `hsla(${c[0].toFixed(1)}, ${c[1]}%, ${c[2]}%, ${a})`;
+
+// Amplop bicara sintetis yang halus (Jarvis bicara)
+let speakTarget = 0, speakTimer = 0;
+function speakingEnvelope(dt) {
+  speakTimer -= dt;
+  if (speakTimer <= 0) { speakTarget = 0.25 + Math.random() * 0.75; speakTimer = 0.08 + Math.random() * 0.14; }
+  return speakTarget;
+}
+
+let last = performance.now(), t = 0;
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now; t += dt;
+  const p = PALETTE[target.state] || PALETTE.idle;
+  const k = 1 - Math.pow(0.0015, dt);  // penghalusan ~ 0.3 s
+  cur.a = [lerpHue(cur.a[0], p.a[0], k), lerp(cur.a[1], p.a[1], k), lerp(cur.a[2], p.a[2], k)];
+  cur.b = [lerpHue(cur.b[0], p.b[0], k), lerp(cur.b[1], p.b[1], k), lerp(cur.b[2], p.b[2], k)];
+  cur.size = lerp(cur.size, p.size, k); cur.glow = lerp(cur.glow, p.glow, k); cur.alpha = lerp(cur.alpha, p.alpha, k);
+  cur.level = lerp(cur.level, target.state === 'listening' ? target.level : 0, 1 - Math.pow(0.0001, dt));
+  cur.speak = lerp(cur.speak, target.state === 'speaking' ? speakingEnvelope(dt) : 0, 1 - Math.pow(0.002, dt));
+
+  draw();
+  requestAnimationFrame(frame);
+}
+
+function draw() {
+  ctx.clearRect(0, 0, W, H);
+  const cx = W / 2, cy = H / 2 - (target.caption ? 8 : 0);
+  const m = Math.min(W, H);
+  const breathe = target.state === 'idle' ? Math.sin(t * 1.6) * 0.012 : 0;
+  const r = m * (cur.size + breathe + cur.level * 0.07 + cur.speak * 0.04);
+
+  ctx.globalAlpha = cur.alpha;
+
+  // Cahaya luar
+  const glow = ctx.createRadialGradient(cx, cy, r * 0.6, cx, cy, r * 2.1);
+  glow.addColorStop(0, hsl(cur.a, 0.45 * cur.glow));
+  glow.addColorStop(1, hsl(cur.b, 0));
+  ctx.fillStyle = glow;
+  ctx.beginPath(); ctx.arc(cx, cy, r * 2.1, 0, Math.PI * 2); ctx.fill();
+
+  // Riak saat mendengar
+  if (cur.level > 0.02) {
+    for (let i = 0; i < 3; i++) {
+      const ph = (t * 0.9 + i / 3) % 1;
+      ctx.strokeStyle = hsl(cur.a, (1 - ph) * 0.5 * cur.level);
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(cx, cy, r * (1.05 + ph * 0.8), 0, Math.PI * 2); ctx.stroke();
+    }
+  }
+
+  // Badan orb: lingkaran bergelombang (lebih bergelombang saat bicara)
+  const wobble = 0.025 + cur.speak * 0.11 + cur.level * 0.05;
+  ctx.beginPath();
+  const N = 96;
+  for (let i = 0; i <= N; i++) {
+    const ang = (i / N) * Math.PI * 2;
+    const n = Math.sin(ang * 3 + t * 2.1) * 0.5 + Math.sin(ang * 5 - t * 2.9) * 0.3 + Math.sin(ang * 7 + t * 1.3) * 0.2;
+    const rr = r * (1 + n * wobble);
+    const x = cx + Math.cos(ang) * rr, y = cy + Math.sin(ang) * rr;
+    i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+  }
+  const body = ctx.createRadialGradient(cx - r * 0.35, cy - r * 0.4, r * 0.1, cx, cy, r * 1.1);
+  body.addColorStop(0, hsl([cur.a[0], cur.a[1], Math.min(92, cur.a[2] + 20)]));
+  body.addColorStop(0.55, hsl(cur.a));
+  body.addColorStop(1, hsl(cur.b));
+  ctx.fillStyle = body;
+  ctx.fill();
+
+  // Kilau
+  const shine = ctx.createRadialGradient(cx - r * 0.35, cy - r * 0.45, 0, cx - r * 0.35, cy - r * 0.45, r * 0.6);
+  shine.addColorStop(0, 'rgba(255,255,255,.55)');
+  shine.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = shine;
+  ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill();
+
+  // Cincin berputar saat berpikir
+  if (target.state === 'thinking') {
+    ctx.lineCap = 'round'; ctx.lineWidth = 3;
+    ctx.strokeStyle = hsl(cur.a, 0.9);
+    ctx.beginPath(); ctx.arc(cx, cy, r * 1.32, t * 3.2, t * 3.2 + Math.PI * 0.7); ctx.stroke();
+    ctx.strokeStyle = hsl(cur.b, 0.7);
+    ctx.beginPath(); ctx.arc(cx, cy, r * 1.5, -t * 2.1, -t * 2.1 + Math.PI * 0.45); ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+}
+
+async function poll() {
+  try {
+    const s = await window.pywebview.api.status();
+    target = s;
+    captionEl.textContent = s.caption || '';
+    captionEl.classList.toggle('show', !!s.caption);
+  } catch (e) { /* Python belum siap */ }
+}
+
+window.addEventListener('pywebviewready', () => setInterval(poll, 50));
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
